@@ -95,7 +95,7 @@ final class Settings {
         public void render(MatrixStack matrices, int mouseX, int mouseY, float delta) {
             renderBackground(matrices);
             int x = width / 2, y = height / 2 - 40;
-            drawCenteredText(matrices, textRenderer, title, x, y - 25, 0xC08CFF);
+            drawCenteredText(matrices, textRenderer, title, x, y - 25, 0xDDDDE8);
             drawCenteredText(matrices, textRenderer, new LiteralText("Урон: x" + DAMAGE[damage]), x, y + 6, 0xFFFFFF);
             drawCenteredText(matrices, textRenderer, new LiteralText("Перезарядка: x" + COOLDOWN[cooldown]), x, y + 36, 0xFFFFFF);
             super.render(matrices, mouseX, mouseY, delta);

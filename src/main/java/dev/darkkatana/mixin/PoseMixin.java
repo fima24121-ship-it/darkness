@@ -13,7 +13,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Poses: hip-fire in gun mode, the low katana stance, the slow proud walk and the Roblox-style run. */
+/** Hip fire with recoil and chambering, the katana combo, a ready stance and a sideways run with swinging arms. */
 @Mixin(BipedEntityModel.class)
 public abstract class PoseMixin {
     @Shadow @Final public ModelPart head;
@@ -26,16 +26,49 @@ public abstract class PoseMixin {
     private void dk$pose(LivingEntity entity, float limbAngle, float limbDistance, float age, float headYaw, float headPitch, CallbackInfo ci) {
         if (!(entity instanceof PlayerEntity p) || !Fx.holding(p)) return;
         int flags = Fx.flags(p);
+        float[] po = Fx.pose(p);
+        int type = po == null ? 0 : (int) po[0];
+        float pr = po == null ? 0 : po[1];
+        float pi = (float) Math.PI;
         if (!Fx.katanaMode(p)) { // shooting from the hip
             rightArm.pitch = -1.25f;
             rightArm.yaw = -0.12f;
             rightArm.roll = 0;
             leftArm.pitch = -0.55f;
             leftArm.yaw = 0.5f;
+            if (type == 1) { // recoil: the arm kicks up and settles
+                float k = 1 - pr;
+                rightArm.pitch -= 0.6f * k;
+                leftArm.pitch -= 0.3f * k;
+            } else if (type == 2) { // chambering: the other hand works the weapon
+                leftArm.pitch = -1.05f + MathHelper.sin(pr * pi * 2) * 0.4f;
+                leftArm.yaw = 0.95f;
+                rightArm.roll = 0.12f * MathHelper.sin(pr * pi);
+            } else if (type == 6) { // a coin thrown up with the free hand
+                leftArm.pitch = -2.7f * MathHelper.sin(pr * pi);
+                leftArm.yaw = 0.15f;
+            }
             return;
         }
-        float shake = (flags & 1) != 0 ? MathHelper.sin(age * 2.3f) * 0.035f : 0;
-        if ((flags & 4) != 0) { // crouched, katana pulled back
+        if (type >= 3 && type <= 5) { // combo: left cut, right cut, then a thrust
+            int step = type - 3;
+            if (step < 2) {
+                float dir = step == 0 ? 1 : -1;
+                float yaw = dir * (1.1f - 2.2f * pr);
+                rightArm.pitch = -1.35f;
+                rightArm.yaw = yaw;
+                leftArm.pitch = -1.25f;
+                leftArm.yaw = yaw * 0.5f + 0.5f;
+            } else {
+                float s = MathHelper.sin(pr * pi);
+                rightArm.pitch = -1.5f - 0.25f * s;
+                rightArm.yaw = 0;
+                leftArm.pitch = -1.4f;
+                leftArm.yaw = 0.5f;
+            }
+            return;
+        }
+        if ((flags & 4) != 0) { // wind-up: crouched, katana pulled back
             rightArm.pitch = 1.35f;
             rightArm.yaw = 0.45f;
             leftArm.pitch = -0.9f;
@@ -50,29 +83,41 @@ public abstract class PoseMixin {
             return;
         }
         boolean run = (flags & 2) != 0 || p.isSprinting() || limbDistance > 0.75f;
-        if (run) { // arms thrown back, like the Roblox run
-            rightArm.pitch = 1.2f + MathHelper.sin(limbAngle * 0.66f) * 0.12f;
-            leftArm.pitch = 1.15f - MathHelper.sin(limbAngle * 0.66f) * 0.12f;
-            rightArm.roll = 0.12f;
-            leftArm.roll = -0.12f;
+        if (run) { // turned sideways (see the renderer), arms swinging in turn, knees high
+            float swing = MathHelper.sin(limbAngle * 0.66f);
+            rightArm.pitch = 0.75f + swing * 0.85f;
+            leftArm.pitch = 0.75f - swing * 0.85f;
+            rightArm.roll = 0.14f;
+            leftArm.roll = -0.14f;
             rightArm.yaw = 0;
             leftArm.yaw = 0;
-            rightLeg.pitch = MathHelper.cos(limbAngle * 0.8f) * 1.6f * Math.min(1, limbDistance);
-            leftLeg.pitch = -MathHelper.cos(limbAngle * 0.8f) * 1.6f * Math.min(1, limbDistance);
-            head.pitch = 0.25f;
+            float legs = 1.9f * Math.min(1, limbDistance + 0.3f);
+            rightLeg.pitch = MathHelper.cos(limbAngle * 0.8f) * legs;
+            leftLeg.pitch = -MathHelper.cos(limbAngle * 0.8f) * legs;
+            head.yaw = -0.61f;
+            head.pitch = 0.15f;
             return;
         }
-        // stance: katana hangs down along the leg, head lowered
-        rightArm.pitch = 0.12f + shake;
-        rightArm.yaw = 0;
-        rightArm.roll = 0.08f;
-        leftArm.pitch = 0.05f - shake;
-        leftArm.roll = -0.08f;
-        if (limbDistance < 0.05f && (flags & 1) != 0) head.pitch = 0.6f;
+        boolean shadowIdle = (flags & 1) != 0 && limbDistance < 0.05f;
+        if (shadowIdle) { // shadow mode, standing: head and katana low, trembling
+            float shake = MathHelper.sin(age * 2.3f) * 0.035f;
+            rightArm.pitch = 0.12f + shake;
+            rightArm.roll = 0.08f;
+            leftArm.pitch = 0.05f - shake;
+            leftArm.roll = -0.08f;
+            head.pitch = 0.6f;
+            return;
+        }
+        // the ready stance: both hands on the katana, blade forward
+        rightArm.pitch = -0.95f;
+        rightArm.yaw = -0.2f;
+        rightArm.roll = 0;
+        leftArm.pitch = -1.0f;
+        leftArm.yaw = 0.55f;
+        leftArm.roll = 0;
         if (limbDistance > 0.05f) { // slow, proud walk
-            rightLeg.pitch = MathHelper.cos(limbAngle * 0.45f) * 0.8f * limbDistance * 1.4f;
-            leftLeg.pitch = -MathHelper.cos(limbAngle * 0.45f) * 0.8f * limbDistance * 1.4f;
-            leftArm.pitch = -MathHelper.cos(limbAngle * 0.45f) * 0.3f * limbDistance;
+            rightLeg.pitch = MathHelper.cos(limbAngle * 0.45f) * 1.1f * limbDistance;
+            leftLeg.pitch = -MathHelper.cos(limbAngle * 0.45f) * 1.1f * limbDistance;
         }
     }
 }

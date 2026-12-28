@@ -81,9 +81,9 @@ public class DarkKatanaClient implements ClientModInitializer {
             int flags = Fx.flags(client.player);
             int x = w - 118, y = h - (kat ? 66 : 50);
             DrawableHelper.fill(matrices, x - 4, y - 14, w - 3, h - 4, 0xB0100010);
-            DrawableHelper.fill(matrices, x - 4, y - 14, w - 3, y - 13, 0xFF7A2BC4);
-            client.textRenderer.drawWithShadow(matrices, kat ? "КАТАНА" : "ПУШКА", x, y - 11, 0xC08CFF);
-            line(client, matrices, x, y, kat ? "F  Рывок" : "F  Монеты", Fx.cd[kat ? 0 : 2]);
+            DrawableHelper.fill(matrices, x - 4, y - 14, w - 3, y - 13, 0xFFB0B0C0);
+            client.textRenderer.drawWithShadow(matrices, kat ? "КАТАНА" : "ПУШКА", x, y - 11, 0xDDDDE8);
+            line(client, matrices, x, y, kat ? "F  Рывок" : "F  Монеты " + Fx.cd[3] + "/3", Fx.cd[kat ? 0 : 2]);
             if (kat) {
                 line(client, matrices, x, y + 12, "X  Шары", Fx.cd[1]);
                 client.textRenderer.drawWithShadow(matrices, "Z  Тень: " + ((flags & 1) != 0 ? "ВКЛ" : "выкл"), x, y + 24,

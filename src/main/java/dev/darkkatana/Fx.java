@@ -22,7 +22,7 @@ public final class Fx {
     private static final Identifier WHITE = new Identifier("darkkatana", "textures/entity/white.png");
     private static final Random RANDOM = new Random();
     public static final Map<Integer, Integer> FLAGS = new HashMap<>();
-    static final int[] cd = new int[3];
+    static final int[] cd = new int[4];
     public static boolean ghosting;
     public static float chain;
     static float chainVel;
@@ -30,22 +30,30 @@ public final class Fx {
 
     private static class Ghost { int owner, life = 6; Vec3d pos; float yaw; }
     private static class OrbC { Vec3d pos; boolean launched; int stale; final LinkedList<Vec3d> trail = new LinkedList<>(); }
-    private static class CoinC { Vec3d pos; float alpha; boolean landed; }
-    private static class Trail { List<Vec3d> pts = new ArrayList<>(); boolean strong; int life = 12; }
+    private static class CoinC { Vec3d pos; float alpha; boolean landed; final LinkedList<Vec3d> trail = new LinkedList<>(); }
+    private static class Trail { List<Vec3d> pts = new ArrayList<>(); float size; int life = 12; }
     private static class Beam { Vec3d from, to; int life = 14; }
-    private static class Arc { Vec3d pos, dir; int life = 7; }
+    private static class Arc { Vec3d pos, dir; int step, life = 8; }
     private static class Lunge { Vec3d pos, dir; int life = 8; }
     private static class Debris { Vec3d p, v; int color; float size; }
     private static class Blast { Vec3d pos; int age; final List<Debris> debris = new ArrayList<>(); }
+    private static class Flash { Vec3d pos, dir; float size; int life = 5; }
+    private static class Ring { Vec3d pos; int life = 9; }
+    private static class Casing { Vec3d p, v; int life = 40; }
+    private static class Pose { int type, ticks, dur; }
 
     private static final List<Ghost> GHOSTS = new ArrayList<>();
     private static final Map<Integer, OrbC> ORBS = new HashMap<>();
-    private static List<CoinC> coins = new ArrayList<>();
+    private static final Map<Integer, CoinC> COINS = new HashMap<>();
     private static final List<Trail> TRAILS = new ArrayList<>();
     private static final List<Beam> BEAMS = new ArrayList<>();
     private static final List<Arc> ARCS = new ArrayList<>();
     private static final List<Lunge> LUNGES = new ArrayList<>();
     private static final List<Blast> BLASTS = new ArrayList<>();
+    private static final List<Flash> FLASHES = new ArrayList<>();
+    private static final List<Ring> RINGS = new ArrayList<>();
+    private static final List<Casing> CASINGS = new ArrayList<>();
+    private static final Map<Integer, Pose> POSES = new HashMap<>();
 
     public static boolean holding(PlayerEntity p) {
         return p.getMainHandStack().isOf(DarkKatana.KATANA);
@@ -59,15 +67,22 @@ public final class Fx {
         return DarkKatana.katanaMode(p.getMainHandStack());
     }
 
+    /** {type, progress 0..1} of the current action animation, or null. 1 recoil, 2 chambering, 3-5 combo, 6 coin toss. */
+    public static float[] pose(Entity e) {
+        Pose p = POSES.get(e.getId());
+        return p == null ? null : new float[] {p.type, 1 - p.ticks / (float) p.dur};
+    }
+
     private static Vec3d read(PacketByteBuf buf) {
         return new Vec3d(buf.readDouble(), buf.readDouble(), buf.readDouble());
     }
 
     static void receive(PacketByteBuf buf) {
         int type = buf.readInt();
+        MinecraftClient mc = MinecraftClient.getInstance();
         switch (type) {
             case 0 -> FLAGS.put(buf.readInt(), buf.readInt());
-            case 1 -> { for (int i = 0; i < 3; i++) cd[i] = buf.readInt(); }
+            case 1 -> { for (int i = 0; i < 4; i++) cd[i] = buf.readInt(); }
             case 2 -> { Lunge l = new Lunge(); l.pos = read(buf); l.dir = read(buf); LUNGES.add(l); }
             case 3 -> {
                 int owner = buf.readInt();
@@ -84,8 +99,7 @@ public final class Fx {
                 int n = buf.readInt();
                 for (OrbC o : ORBS.values()) o.stale++;
                 for (int i = 0; i < n; i++) {
-                    int id = buf.readInt();
-                    OrbC o = ORBS.computeIfAbsent(id, k -> new OrbC());
+                    OrbC o = ORBS.computeIfAbsent(buf.readInt(), k -> new OrbC());
                     o.pos = read(buf);
                     o.launched = buf.readBoolean();
                     o.stale = 0;
@@ -106,7 +120,6 @@ public final class Fx {
                     b.debris.add(d);
                 }
                 BLASTS.add(b);
-                MinecraftClient mc = MinecraftClient.getInstance();
                 if (mc.world != null) {
                     for (int i = 0; i < 40; i++) {
                         mc.world.addParticle(i % 3 == 0 ? ParticleTypes.LARGE_SMOKE : ParticleTypes.SMOKE,
@@ -115,31 +128,72 @@ public final class Fx {
                 }
             }
             case 7 -> {
-                List<CoinC> list = new ArrayList<>();
+                Set<Integer> seen = new HashSet<>();
                 for (int i = 0, n = buf.readInt(); i < n; i++) {
-                    CoinC c = new CoinC();
+                    int id = buf.readInt();
+                    CoinC c = COINS.computeIfAbsent(id, k -> new CoinC());
                     c.pos = read(buf);
                     c.alpha = buf.readFloat();
                     c.landed = buf.readBoolean();
-                    list.add(c);
+                    seen.add(id);
                 }
-                coins = list;
+                COINS.keySet().removeIf(k -> !seen.contains(k));
             }
             case 8 -> {
                 Trail t = new Trail();
-                t.strong = buf.readBoolean();
+                t.size = buf.readFloat();
                 for (int i = 0, n = buf.readInt(); i < n; i++) t.pts.add(read(buf));
                 TRAILS.add(t);
+                for (int i = 1; i < t.pts.size() - 1; i++) { // a sound wave at every coin that was hit
+                    Ring r = new Ring();
+                    r.pos = t.pts.get(i);
+                    RINGS.add(r);
+                }
+                if (t.pts.size() >= 2) {
+                    Flash f = new Flash();
+                    f.pos = t.pts.get(0);
+                    f.dir = t.pts.get(1).subtract(f.pos).normalize();
+                    f.size = t.size;
+                    FLASHES.add(f);
+                    if (mc.world != null) {
+                        for (int i = 0; i < 10; i++) {
+                            Vec3d v = f.dir.add(RANDOM.nextGaussian() * 0.25, RANDOM.nextGaussian() * 0.25, RANDOM.nextGaussian() * 0.25).multiply(0.35);
+                            mc.world.addParticle(i % 3 == 0 ? ParticleTypes.SMOKE : ParticleTypes.FLAME, f.pos.x, f.pos.y, f.pos.z, v.x, v.y, v.z);
+                        }
+                    }
+                }
             }
-            case 9 -> { Arc a = new Arc(); a.pos = read(buf); a.dir = read(buf); ARCS.add(a); }
+            case 9 -> {
+                Arc a = new Arc();
+                a.pos = read(buf);
+                a.dir = read(buf);
+                buf.readInt();
+                a.step = buf.readInt();
+                ARCS.add(a);
+            }
+            case 10 -> {
+                int id = buf.readInt();
+                Pose po = new Pose();
+                po.type = buf.readInt();
+                po.ticks = po.dur = Math.max(1, buf.readInt());
+                POSES.put(id, po);
+                Entity e = mc.world == null ? null : mc.world.getEntityById(id);
+                if (po.type == 1 && e != null) { // the empty case flies out to the right
+                    Casing c = new Casing();
+                    Vec3d right = Vec3d.fromPolar(0, e.getYaw() + 90);
+                    c.p = e.getPos().add(0, 1.2, 0).add(right.multiply(0.35));
+                    c.v = right.multiply(0.15 + RANDOM.nextDouble() * 0.08).add(0, 0.2 + RANDOM.nextDouble() * 0.1, 0);
+                    CASINGS.add(c);
+                }
+            }
             default -> { }
         }
     }
 
     static void tick(MinecraftClient mc) {
         if (mc.world == null || mc.player == null) {
-            FLAGS.clear(); GHOSTS.clear(); ORBS.clear(); coins = new ArrayList<>(); TRAILS.clear(); BEAMS.clear();
-            ARCS.clear(); LUNGES.clear(); BLASTS.clear();
+            FLAGS.clear(); GHOSTS.clear(); ORBS.clear(); COINS.clear(); TRAILS.clear(); BEAMS.clear();
+            ARCS.clear(); LUNGES.clear(); BLASTS.clear(); FLASHES.clear(); RINGS.clear(); CASINGS.clear(); POSES.clear();
             return;
         }
         // the dangling chain: a spring driven by how fast the player accelerates
@@ -148,6 +202,17 @@ public final class Fx {
         chain += chainVel;
         lastSpeed = speed;
 
+        List<Map.Entry<Integer, Pose>> finished = new ArrayList<>();
+        for (Map.Entry<Integer, Pose> e : POSES.entrySet()) if (--e.getValue().ticks <= 0) finished.add(e);
+        for (Map.Entry<Integer, Pose> e : finished) {
+            POSES.remove(e.getKey());
+            if (e.getValue().type == 1) { // after the recoil the next round is chambered
+                Pose reload = new Pose();
+                reload.type = 2;
+                reload.ticks = reload.dur = 14;
+                POSES.put(e.getKey(), reload);
+            }
+        }
         for (Iterator<Ghost> it = GHOSTS.iterator(); it.hasNext(); ) {
             Ghost g = it.next();
             if (g.life == 6) {
@@ -162,10 +227,18 @@ public final class Fx {
             if (o.pos != null) { o.trail.addFirst(o.pos); while (o.trail.size() > (o.launched ? 16 : 10)) o.trail.removeLast(); }
             return o.stale > 3;
         });
+        for (CoinC c : COINS.values()) {
+            if (c.pos != null && !c.landed) { c.trail.addFirst(c.pos); while (c.trail.size() > 12) c.trail.removeLast(); }
+            else if (!c.trail.isEmpty()) c.trail.removeLast();
+        }
         TRAILS.removeIf(t -> --t.life <= 0);
         BEAMS.removeIf(b -> --b.life <= 0);
         ARCS.removeIf(a -> --a.life <= 0);
         LUNGES.removeIf(l -> --l.life <= 0);
+        FLASHES.removeIf(f -> --f.life <= 0);
+        RINGS.removeIf(r -> --r.life <= 0);
+        for (Casing c : CASINGS) { c.p = c.p.add(c.v); c.v = c.v.add(0, -0.05, 0).multiply(0.97); c.life--; }
+        CASINGS.removeIf(c -> c.life <= 0);
         for (Blast b : BLASTS) {
             b.age++;
             for (Debris d : b.debris) { d.p = d.p.add(d.v); d.v = d.v.add(0, -0.045, 0).multiply(0.98); }
@@ -174,13 +247,13 @@ public final class Fx {
 
         DustParticleEffect black = new DustParticleEffect(new Vec3f(0.03f, 0.03f, 0.06f), 1.2f);
         for (PlayerEntity p : mc.world.getPlayers()) {
-            if (!holding(p) || (flags(p) & 2) != 0 && p == mc.player && false) continue;
+            if (!holding(p)) continue;
             boolean shadow = (flags(p) & 1) != 0;
             for (int i = 0; i < (shadow ? 3 : 1); i++) {
                 mc.world.addParticle(black, p.getX() + RANDOM.nextGaussian() * 0.35, p.getY() + RANDOM.nextDouble() * 1.9,
                     p.getZ() + RANDOM.nextGaussian() * 0.35, 0, 0.01, 0);
             }
-            if (p.age % 3 == 0) { // dark smoke around the blade
+            if (p.age % 3 == 0) {
                 mc.world.addParticle(ParticleTypes.SMOKE, p.getX() + RANDOM.nextGaussian() * 0.4, p.getY() + 0.5 + RANDOM.nextDouble(),
                     p.getZ() + RANDOM.nextGaussian() * 0.4, 0, 0.02, 0);
             }
@@ -206,11 +279,11 @@ public final class Fx {
         VertexConsumer dark = c.consumers().getBuffer(RenderLayer.getEntityTranslucent(WHITE));
         for (OrbC o : ORBS.values()) {
             if (o.pos == null) continue;
-            sphere(dark, m, n, o.pos, 0.38, 8, 8, 12);
+            sphere(dark, m, n, o.pos, 0.22, 8, 8, 12);
             Vec3d last = null;
             int i = 0;
             for (Vec3d p : o.trail) { // black ribbon behind the orb
-                if (last != null) darkBeam(dark, m, n, last, p, 0.2 * (1 - i / (float) o.trail.size()));
+                if (last != null) darkBeam(dark, m, n, last, p, 0.12 * (1 - i / (float) o.trail.size()));
                 last = p;
                 i++;
             }
@@ -221,38 +294,49 @@ public final class Fx {
                 darkBeam(dark, m, n, a, a.subtract(l.dir.multiply(2.5 + k * 0.4)), 0.07 * l.life / 8f);
             }
         }
+        for (Casing cs : CASINGS) cube(dark, m, n, cs.p, 0.03, new int[] {210, 160, 50});
         for (Blast b : BLASTS) {
             for (Debris d : b.debris) {
                 int col = d.color;
                 cube(dark, m, n, d.p, d.size, new int[] {(col >> 16) & 255, (col >> 8) & 255, col & 255});
             }
-            double r = b.age * 0.55;
-            ring(dark, m, n, b.pos.add(0, 0.2, 0), r, 0.35, 5, 5, 9, Math.max(0, 230 - b.age * 5));
+            ring(dark, m, n, b.pos.add(0, 0.2, 0), b.age * 0.55, 0.35, 5, 5, 9, Math.max(0, 230 - b.age * 5));
         }
 
         VertexConsumer glow = c.consumers().getBuffer(RenderLayer.getLightning());
         for (OrbC o : ORBS.values()) {
-            if (o.pos == null) continue;
-            ringFlat(glow, m, o.pos, 0.5, time * 0.2, 150, 60, 230, 200);
+            if (o.pos != null) ringFlat(glow, m, o.pos, 0.3, time * 0.2, 215, 215, 230, 170);
         }
-        for (CoinC coin : coins) {
-            double spin = coin.landed ? 0 : time * 0.9;
-            Vec3d u = coin.landed ? new Vec3d(1, 0, 0) : new Vec3d(Math.cos(spin), 0, Math.sin(spin));
-            Vec3d v = coin.landed ? new Vec3d(0, 0, 1) : new Vec3d(0, 1, 0);
-            int a = (int) (255 * coin.alpha);
-            for (int i = 0; i < 8; i++) {
-                double a1 = i * Math.PI / 4, a2 = (i + 1) * Math.PI / 4;
-                Vec3d p1 = coin.pos.add(u.multiply(Math.cos(a1) * 0.13)).add(v.multiply(Math.sin(a1) * 0.13));
-                Vec3d p2 = coin.pos.add(u.multiply(Math.cos(a2) * 0.13)).add(v.multiply(Math.sin(a2) * 0.13));
-                quad(glow, m, coin.pos, p1, p2, coin.pos, 255, 205, 50, a);
-            }
-        }
+        for (CoinC coin : COINS.values()) coin(glow, m, coin, time);
         for (Trail t : TRAILS) {
             int a = t.life * 20;
             for (int i = 1; i < t.pts.size(); i++) {
-                beam(glow, m, t.pts.get(i - 1), t.pts.get(i), t.strong ? 0.06 : 0.035, 255, 215, 70, a);
-                beam(glow, m, t.pts.get(i - 1), t.pts.get(i), t.strong ? 0.2 : 0.1, 255, 170, 20, a / 3);
+                Vec3d from = t.pts.get(i - 1), to = t.pts.get(i);
+                boolean big = t.size > 0 && i == t.pts.size() - 1; // the last bullet: a big translucent beam with a smaller one inside
+                double outer = big ? 0.1 + 0.35 * t.size : 0.07, inner = big ? 0.04 + 0.14 * t.size : t.size > 0 ? 0.03 : 0.028;
+                sqBeam(glow, m, from, to, outer, 255, 190, 50, a / 3);
+                sqBeam(glow, m, from, to, inner, 255, 245, 200, a);
+                if (big) sqBeam(glow, m, from, to, inner * 0.4, 255, 255, 255, a);
             }
+        }
+        for (Flash f : FLASHES) {
+            float k = f.life / 5f;
+            Random r = new Random(f.life * 77L + f.pos.hashCode());
+            for (int i = 0; i < 12; i++) { // a ragged burst out of the muzzle, like a shotgun
+                Vec3d d = f.dir.add(r.nextGaussian() * 0.4, r.nextGaussian() * 0.4, r.nextGaussian() * 0.4).normalize();
+                double len = (0.7 + r.nextDouble() * 1.8) * (1 + f.size) * k;
+                beam(glow, m, f.pos, f.pos.add(d.multiply(len)), 0.045, 255, i % 2 == 0 ? 190 : 235, i % 2 == 0 ? 50 : 140, (int) (240 * k));
+            }
+            Vec3d side = f.dir.crossProduct(new Vec3d(0, 1, 0)).normalize();
+            beam(glow, m, f.pos.subtract(side.multiply(0.9 * k)), f.pos.add(side.multiply(0.9 * k)), 0.05, 255, 255, 220, (int) (230 * k));
+            ringFacing(glow, m, f.pos.add(f.dir.multiply(0.3)), f.dir, 0.25 + (1 - k) * 0.5, 255, 230, 150, (int) (255 * k));
+        }
+        for (Ring r : RINGS) { // sound waves
+            double rad = 0.2 + (9 - r.life) * 0.24;
+            int a = r.life * 28;
+            ringFacing(glow, m, r.pos, new Vec3d(1, 0, 0), rad, 255, 240, 170, a);
+            ringFacing(glow, m, r.pos, new Vec3d(0, 1, 0), rad, 255, 255, 255, a);
+            ringFacing(glow, m, r.pos, new Vec3d(0, 0, 1), rad, 255, 240, 170, a);
         }
         for (Beam b : BEAMS) {
             int a = Math.min(240, b.life * 24);
@@ -262,25 +346,67 @@ public final class Fx {
             double len = dir.length();
             if (len > 0.1) {
                 dir = dir.multiply(1 / len);
-                for (int i = 0; i < len; i++) { // fast circles of speed travelling along the path
+                for (int i = 0; i < len; i++) { // fast circles of speed along the path
                     ringFacing(glow, m, b.from.add(dir.multiply(i + 0.5)).add(0, 1, 0), dir, 1.1 + (14 - b.life) * 0.1, 255, 255, 255, a);
                 }
             }
         }
-        for (Arc arc : ARCS) {
-            Vec3d right = arc.dir.crossProduct(new Vec3d(0, 1, 0)).normalize();
-            Vec3d last = null;
-            for (int i = -6; i <= 6; i++) {
-                double ang = i * 0.17;
-                Vec3d p = arc.pos.add(arc.dir.multiply(Math.cos(ang) * 1.7)).add(right.multiply(Math.sin(ang) * 1.7));
-                if (last != null) {
-                    beam(glow, m, last, p, 0.07, 255, 255, 255, arc.life * 34);
-                    beam(glow, m, last, p, 0.2, 90, 40, 160, arc.life * 12);
-                }
-                last = p;
-            }
-        }
+        for (Arc arc : ARCS) arc(glow, m, arc);
         ms.pop();
+    }
+
+    private static void arc(VertexConsumer glow, Matrix4f m, Arc arc) {
+        Vec3d up = new Vec3d(0, 1, 0), right = arc.dir.crossProduct(up).normalize(), up2 = right.crossProduct(arc.dir).normalize();
+        int a = arc.life * 32;
+        if (arc.step == 2) { // the thrust: a long bright line with rings of air
+            Vec3d end = arc.pos.add(arc.dir.multiply(4.2));
+            beam(glow, m, arc.pos, end, 0.06, 255, 255, 255, a);
+            beam(glow, m, arc.pos, end, 0.3, 190, 195, 215, a / 4);
+            for (int i = 1; i < 5; i++) ringFacing(glow, m, arc.pos.add(arc.dir.multiply(i * 0.8)), arc.dir, 0.3 + i * 0.25 + (8 - arc.life) * 0.1, 255, 255, 255, a);
+            return;
+        }
+        double tilt = arc.step == 0 ? 0.55 : -0.55; // the first cut goes one way, the second the other
+        Vec3d last = null;
+        for (int i = -9; i <= 9; i++) {
+            double ang = i * 0.16 * (arc.step == 0 ? 1 : -1);
+            Vec3d sideways = right.multiply(Math.cos(tilt)).add(up2.multiply(Math.sin(tilt)));
+            Vec3d p = arc.pos.add(arc.dir.multiply(Math.cos(ang) * 2.2)).add(sideways.multiply(Math.sin(ang) * 2.2));
+            if (last != null) {
+                beam(glow, m, last, p, 0.07, 255, 255, 255, a);
+                beam(glow, m, last, p, 0.28, 150, 155, 175, a / 4);
+            }
+            if (i % 3 == 0) beam(glow, m, p, p.add(arc.dir.multiply(0.5)).add(sideways.multiply(0.2 * i / 3.0)), 0.025, 255, 255, 255, a); // sparks
+            last = p;
+        }
+    }
+
+    /** A detailed see-through gold coin with a rim, a face, a mark in the middle and a trail. */
+    private static void coin(VertexConsumer glow, Matrix4f m, CoinC coin, float time) {
+        if (coin.pos == null) return;
+        float a = coin.alpha;
+        Vec3d prev = null;
+        int i = 0;
+        for (Vec3d p : coin.trail) {
+            float k = 1 - i / (float) Math.max(1, coin.trail.size());
+            if (prev != null) beam(glow, m, prev, p, 0.03 * k, 255, 200, 60, (int) (130 * a * k));
+            prev = p;
+            i++;
+        }
+        double spin = coin.landed ? 0 : time * 0.9;
+        Vec3d u = coin.landed ? new Vec3d(1, 0, 0) : new Vec3d(Math.cos(spin), 0, Math.sin(spin));
+        Vec3d v = coin.landed ? new Vec3d(0, 0, 1) : new Vec3d(0, 1, 0);
+        for (int k = 0; k < 12; k++) {
+            double a1 = k * Math.PI / 6, a2 = (k + 1) * Math.PI / 6;
+            Vec3d o1 = coin.pos.add(u.multiply(Math.cos(a1) * 0.14)).add(v.multiply(Math.sin(a1) * 0.14));
+            Vec3d o2 = coin.pos.add(u.multiply(Math.cos(a2) * 0.14)).add(v.multiply(Math.sin(a2) * 0.14));
+            Vec3d i1 = coin.pos.add(u.multiply(Math.cos(a1) * 0.1)).add(v.multiply(Math.sin(a1) * 0.1));
+            Vec3d i2 = coin.pos.add(u.multiply(Math.cos(a2) * 0.1)).add(v.multiply(Math.sin(a2) * 0.1));
+            quad(glow, m, o1, o2, i2, i1, 235, 160, 35, (int) (200 * a));            // rim
+            quad(glow, m, coin.pos, i1, i2, coin.pos, 255, 225, 110, (int) (95 * a)); // face
+            if (k % 2 == 0) beam(glow, m, i1, o1, 0.008, 255, 240, 170, (int) (200 * a)); // milled edge
+        }
+        quad(glow, m, coin.pos.add(v.multiply(0.06)), coin.pos.add(u.multiply(0.045)), coin.pos.subtract(v.multiply(0.06)),
+            coin.pos.subtract(u.multiply(0.045)), 255, 250, 215, (int) (210 * a)); // emblem
     }
 
     private static void ghosts(WorldRenderContext c, MinecraftClient mc, MatrixStack ms, Vec3d cam, float dt) {
@@ -404,5 +530,17 @@ public final class Fx {
             vc.vertex(m, (float) p.x, (float) p.y, (float) p.z).color(Math.min(255, r), Math.min(255, g), Math.min(255, b), a)
                 .texture(0, 0).overlay(OverlayTexture.DEFAULT_UV).light(0xF000F0).normal(n, 0, 1, 0).next();
         }
+    }
+
+    static void sqBeam(VertexConsumer vc, Matrix4f m, Vec3d from, Vec3d to, double w, int r, int g, int b, int a) {
+        Vec3d d = to.subtract(from);
+        if (d.lengthSquared() < 1e-6) return;
+        d = d.normalize();
+        Vec3d helper = Math.abs(d.y) > 0.95 ? new Vec3d(1, 0, 0) : new Vec3d(0, 1, 0);
+        Vec3d x = d.crossProduct(helper).normalize().multiply(w), y = d.crossProduct(x).normalize().multiply(w);
+        quad(vc, m, from.add(x).add(y), from.subtract(x).add(y), to.subtract(x).add(y), to.add(x).add(y), r, g, b, a);
+        quad(vc, m, from.add(x).subtract(y), from.subtract(x).subtract(y), to.subtract(x).subtract(y), to.add(x).subtract(y), r, g, b, a);
+        quad(vc, m, from.add(x).add(y), from.add(x).subtract(y), to.add(x).subtract(y), to.add(x).add(y), r, g, b, a);
+        quad(vc, m, from.subtract(x).add(y), from.subtract(x).subtract(y), to.subtract(x).subtract(y), to.subtract(x).add(y), r, g, b, a);
     }
 }

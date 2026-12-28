@@ -18,8 +18,8 @@ public abstract class CameraMixin {
 
     @Inject(method = "update", at = @At("TAIL"))
     private void dk$update(BlockView area, Entity focused, boolean third, boolean inverse, float dt, CallbackInfo ci) {
-        if (!third || !(focused instanceof PlayerEntity p) || !Fx.holding(p) || !Fx.katanaMode(p)) return;
-        if ((Fx.flags(p) & 2) != 0) moveBy(-1.0, 0, 0);
-        else moveBy(0, 0.1, -0.9);
+        if (!third || !(focused instanceof PlayerEntity p) || !Fx.holding(p)) return;
+        if ((Fx.flags(p) & 2) != 0) moveBy(2.2, 0, 0);   // centred, close
+        else moveBy(1.8, 0.1, -0.8);                      // close, over the shoulder
     }
 }

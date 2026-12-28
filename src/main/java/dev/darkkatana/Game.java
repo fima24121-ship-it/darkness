@@ -33,7 +33,7 @@ import java.util.*;
 final class Game {
     static final int F = 0, X = 1, COIN = 2, SHOT = 3, SLASH = 4;
     /** Cooldowns in ticks: dash slash, orbs, coin toss, shot, melee. */
-    static final int[] CD = {120, 300, 80, 6, 8};
+    static final int[] CD = {120, 300, 10, 20, 7};
     static final float SLASH_DMG = 12, SHOT_DMG = 6, DASH_DMG = 20, ORB_TOUCH = 3, ORB_BLAST = 30, RICO_DMG = 25;
     private static final UUID SPEED = UUID.fromString("5b1f0c3e-2a77-4f43-9d7e-61c0a1f6b9d2");
     private static final Random RANDOM = new Random();
@@ -47,6 +47,7 @@ final class Game {
     }
 
     static class Coin {
+        int id = nextId++;
         Vec3d pos, vel;
         boolean landed;
         int fade;
@@ -56,6 +57,7 @@ final class Game {
         boolean shadow, running, orbsSent, coinsSent;
         int runTicks, dashCd, bits, prevBits, idle, windup, post, lastFlags = -1;
         float dmg = 1, cdScale = 1;
+        int coinCharges = 3, coinRecharge, combo, comboTimer;
         final int[] cd = new int[5];
         Vec3d lastDir = new Vec3d(0, 0, 1);
         final List<Orb> orbs = new ArrayList<>();
@@ -107,6 +109,8 @@ final class Game {
                     s.windup = 20;
                     s.cd[F] = cd(s, F);
                 } else {
+                    if (s.coinCharges <= 0) { say(p, "Нет зарядов монет"); return; }
+                    s.coinCharges--;
                     toss(p, s);
                     s.cd[COIN] = cd(s, COIN);
                 }
@@ -165,6 +169,8 @@ final class Game {
                 if (--s.windup == 0) dashSlash(p, s);
             }
             if (s.post > 0) s.post--;
+            if (s.comboTimer > 0 && --s.comboTimer == 0) s.combo = 0;
+            if (s.coinCharges < 3 && ++s.coinRecharge >= (int) (80 * s.cdScale)) { s.coinCharges++; s.coinRecharge = 0; }
             if (s.shadow && holding) shadowTick(p, s);
             orbsTick(p, s);
             coinsTick(p, s);
@@ -179,6 +185,7 @@ final class Game {
             if (holding && p.age % 4 == 0) {
                 PacketByteBuf buf = pk(1);
                 for (int i = 0; i < 3; i++) buf.writeInt(s.cd[i]);
+                buf.writeInt(s.coinCharges);
                 ServerPlayNetworking.send(p, DarkKatana.FX, buf);
             }
         }
@@ -291,26 +298,39 @@ final class Game {
         return Math.max(lo, Math.min(hi, v));
     }
 
-    /** Left click in katana mode: only the nearest two creatures within two blocks. */
+    /** Left click in katana mode: a three hit combo (left, right, thrust) with a pause after it. */
     private static void slash(ServerPlayerEntity p, S s) {
         if (s.cd[SLASH] > 0) return;
-        s.cd[SLASH] = cd(s, SLASH);
+        int step = s.combo;
+        s.combo = (step + 1) % 3;
+        s.comboTimer = 20;
+        boolean thrust = step == 2;
+        s.cd[SLASH] = (int) ((thrust ? 16 : 7) * s.cdScale);
         ServerWorld w = (ServerWorld) p.world;
-        Vec3d look = p.getRotationVector();
-        List<Entity> near = new ArrayList<>(w.getOtherEntities(p, p.getBoundingBox().expand(2.2), e -> living(e)
-            && e.squaredDistanceTo(p) <= 2.2 * 2.2 && e.getPos().subtract(p.getPos()).normalize().dotProduct(look) > 0));
+        Vec3d look = p.getRotationVector(), flat = Vec3d.fromPolar(0, p.getYaw());
+        final double reach = thrust ? 3.6 : 2.6;
+        List<Entity> near = new ArrayList<>(w.getOtherEntities(p, p.getBoundingBox().expand(reach), e -> living(e)
+            && e.squaredDistanceTo(p) <= reach * reach && e.getPos().subtract(p.getPos()).normalize().dotProduct(look) > 0));
         near.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(p)));
-        for (int i = 0; i < Math.min(2, near.size()); i++) {
-            hit(p, s, near.get(i), SLASH_DMG);
-            near.get(i).addVelocity(look.x * 0.3, 0.1, look.z * 0.3);
-            near.get(i).velocityModified = true;
+        for (int i = 0; i < Math.min(thrust ? 3 : 2, near.size()); i++) {
+            Entity e = near.get(i);
+            hit(p, s, e, thrust ? 20 : SLASH_DMG);
+            e.addVelocity(flat.x * (thrust ? 0.9 : 0.35), thrust ? 0.3 : 0.12, flat.z * (thrust ? 0.9 : 0.35));
+            e.velocityModified = true;
+            w.spawnParticles(net.minecraft.particle.ParticleTypes.CRIT, e.getX(), e.getBodyY(0.6), e.getZ(), 14, 0.3, 0.4, 0.3, 0.25);
+            w.spawnParticles(net.minecraft.particle.ParticleTypes.SMOKE, e.getX(), e.getBodyY(0.5), e.getZ(), 8, 0.3, 0.4, 0.3, 0.05);
         }
+        if (thrust) { p.setVelocity(flat.x * 0.4, 0.05, flat.z * 0.4); p.velocityModified = true; }
         p.swingHand(Hand.MAIN_HAND, true);
         PacketByteBuf buf = pk(9);
-        write(buf, p.getEyePos().add(0, -0.4, 0));
+        write(buf, p.getEyePos().add(0, -0.5, 0));
         write(buf, look);
+        buf.writeInt(p.getId());
+        buf.writeInt(step);
         send(w, p.getPos(), buf, 96);
-        sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_SWEEP, 0.8f);
+        pose(p, 3 + step, thrust ? 9 : 6);
+        sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_SWEEP, thrust ? 0.6f : 0.9f + step * 0.2f);
+        if (!near.isEmpty()) sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_CRIT, 0.8f);
     }
 
     // ---------------------------------------------------------------- orbs
@@ -318,12 +338,12 @@ final class Game {
     private static boolean launchOrb(ServerPlayerEntity p, S s) {
         Vec3d eye = p.getEyePos(), look = p.getRotationVector();
         Orb best = null;
-        double bestDot = 0.9;
+        double bestDot = 0.85;
         for (Orb o : s.orbs) {
             if (o.launched) continue;
             Vec3d rel = o.pos.subtract(eye);
             double dist = rel.length();
-            if (dist < 0.3 || dist > 5) continue;
+            if (dist < 0.3 || dist > 6) continue;
             double dot = rel.normalize().dotProduct(look);
             if (dot > bestDot) { bestDot = dot; best = o; }
         }
@@ -344,10 +364,10 @@ final class Game {
             Orb o = it.next();
             if (!p.isAlive()) { it.remove(); continue; }
             if (!o.launched) {
-                o.angle += 0.28;
-                Vec3d c = p.getPos().add(0, 1.0, 0);
+                o.angle += 0.12;
+                Vec3d c = p.getPos().add(0, 1.55, 0);
                 o.pos = c.add(Math.cos(o.angle) * 1.5, Math.sin(o.angle * 2) * 0.25, Math.sin(o.angle) * 1.5);
-                for (Entity e : w.getOtherEntities(p, new Box(o.pos, o.pos).expand(0.7), Game::living)) {
+                for (Entity e : w.getOtherEntities(p, new Box(o.pos, o.pos).expand(0.5), Game::living)) {
                     if (!s.touch.containsKey(e.getId())) {
                         s.touch.put(e.getId(), 10);
                         hit(p, s, e, ORB_TOUCH);
@@ -425,18 +445,18 @@ final class Game {
 
     // ---------------------------------------------------------------- gun
 
+    /** Three coins fly out in different directions, high and a bit forward. */
     private static void toss(ServerPlayerEntity p, S s) {
-        s.coins.clear();
-        Vec3d eye = p.getEyePos(), look = p.getRotationVector(), right = Vec3d.fromPolar(0, p.getYaw() + 90);
+        Vec3d eye = p.getEyePos(), flat = Vec3d.fromPolar(0, p.getYaw()), right = Vec3d.fromPolar(0, p.getYaw() + 90);
         for (int i = 0; i < 3; i++) {
             Coin c = new Coin();
-            c.pos = eye.add(0, -0.55, 0).add(right.multiply(0.3)).add(look.multiply(0.3));
-            c.vel = look.multiply(0.1).add(right.multiply((RANDOM.nextDouble() - 0.5) * 0.3))
-                .add(0, 0.45 + RANDOM.nextDouble() * 0.15, 0)
-                .add(Vec3d.fromPolar(0, p.getYaw()).multiply(RANDOM.nextDouble() * 0.12));
+            c.pos = eye.add(0, -0.55, 0).add(right.multiply(-0.3)).add(flat.multiply(0.3));
+            c.vel = flat.multiply(0.14 + RANDOM.nextDouble() * 0.1)
+                .add(right.multiply((i - 1) * 0.16 + (RANDOM.nextDouble() - 0.5) * 0.1))
+                .add(0, 0.62 + RANDOM.nextDouble() * 0.12, 0);
             s.coins.add(c);
         }
-        p.swingHand(Hand.MAIN_HAND, true);
+        pose(p, 6, 8);
         sound(p, SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.8f);
     }
 
@@ -459,6 +479,7 @@ final class Game {
             PacketByteBuf buf = pk(7);
             buf.writeInt(s.coins.size());
             for (Coin c : s.coins) {
+                buf.writeInt(c.id);
                 write(buf, c.pos);
                 buf.writeFloat(c.landed ? 1 - c.fade / 100f : 1f);
                 buf.writeBoolean(c.landed);
@@ -473,8 +494,10 @@ final class Game {
         s.cd[SHOT] = cd(s, SHOT);
         ServerWorld w = (ServerWorld) p.world;
         Vec3d eye = p.getEyePos(), look = p.getRotationVector();
+        int air = 0;
+        for (Coin c : s.coins) if (!c.landed) air++;
         Coin first = null;
-        double best = 1.5;
+        double best = 1.6;
         for (Coin c : s.coins) {
             if (c.landed) continue;
             Vec3d rel = c.pos.subtract(eye);
@@ -483,10 +506,11 @@ final class Game {
             double perp = rel.subtract(look.multiply(along)).length();
             if (perp < best) { best = perp; first = c; }
         }
+        Vec3d muzzle = eye.add(0, -0.45, 0).add(Vec3d.fromPolar(0, p.getYaw() + 90).multiply(0.3)).add(look.multiply(0.9));
         List<Vec3d> points = new ArrayList<>();
-        points.add(eye.add(0, -0.45, 0).add(Vec3d.fromPolar(0, p.getYaw() + 90).multiply(0.3)));
-        boolean strong = false;
-        if (first == null) { // a normal shot
+        points.add(muzzle);
+        float size = 0;
+        if (first == null) { // a normal, small bullet
             Vec3d end = p.raycast(80, 1f, false).getPos();
             Entity target = null;
             double nearest = eye.squaredDistanceTo(end);
@@ -500,18 +524,23 @@ final class Game {
             }
             if (target != null) hit(p, s, target, SHOT_DMG);
             points.add(end);
-        } else { // ricochet through the coins, the last bullet is strong
-            strong = true;
+        } else { // ricochet through all coins in the air; more coins: more bounces and a stronger bullet
+            float tier = air >= 9 ? 1f : air >= 6 ? 0.5f : 0.25f;
+            size = tier;
             Set<Coin> used = new HashSet<>();
             Coin cur = first;
-            Vec3d from = eye, dir = look;
+            Vec3d from = muzzle, dir = look;
             int count = 0;
             while (true) {
                 used.add(cur);
                 count++;
                 points.add(cur.pos);
                 dir = cur.pos.subtract(from).normalize();
-                cur.vel = dir.multiply(0.7).add(0, 0.12, 0); // the coin is knocked away along the bullet
+                cur.vel = dir.multiply(1.0).add(0, 0.15, 0); // knocked away fast, not destroyed
+                w.playSound(null, cur.pos.x, cur.pos.y, cur.pos.z, SoundEvents.BLOCK_NOTE_BLOCK_CHIME,
+                    SoundCategory.PLAYERS, 1.6f, Math.min(2f, 0.8f + 0.12f * count));
+                w.playSound(null, cur.pos.x, cur.pos.y, cur.pos.z, SoundEvents.ENTITY_FIREWORK_ROCKET_BLAST,
+                    SoundCategory.PLAYERS, 0.7f, 1.4f + 0.05f * count);
                 Coin next = null;
                 for (Coin c : s.coins) {
                     if (c.landed || used.contains(c)) continue;
@@ -525,18 +554,63 @@ final class Game {
             for (Entity e : w.getOtherEntities(p, new Box(cur.pos, cur.pos).expand(40), Game::living)) {
                 if (target == null || e.squaredDistanceTo(cur.pos) < target.squaredDistanceTo(cur.pos)) target = e;
             }
+            Vec3d end;
             if (target != null) {
-                points.add(target.getBoundingBox().getCenter());
-                hit(p, s, target, RICO_DMG + 5 * count);
-            } else points.add(cur.pos.add(dir.multiply(40)));
+                end = target.getBoundingBox().getCenter();
+                dir = end.subtract(cur.pos).normalize();
+                hit(p, s, target, (15 + 6 * count) * tier);
+                if (air >= 6) { // from the second charge the bullet shoves the target
+                    target.addVelocity(dir.x * 1.6 * tier, 0.4, dir.z * 1.6 * tier);
+                    target.velocityModified = true;
+                }
+            } else { // nobody near: it flies off in a random direction, never back at the shooter
+                double a = RANDOM.nextDouble() * Math.PI * 2;
+                dir = new Vec3d(Math.cos(a) * 0.9, RANDOM.nextDouble() * 0.6 - 0.1, Math.sin(a) * 0.9).normalize();
+                Vec3d back = p.getPos().subtract(cur.pos).normalize();
+                if (dir.dotProduct(back) > 0.3) dir = dir.multiply(-1);
+                end = cur.pos.add(dir.multiply(40));
+                for (double d = 1; d < 40; d += 0.5) {
+                    BlockPos b = new BlockPos(cur.pos.add(dir.multiply(d)));
+                    if (air < 6 && !w.getBlockState(b).getCollisionShape(w, b).isEmpty()) { end = cur.pos.add(dir.multiply(d)); break; }
+                }
+            }
+            points.add(end);
+            if (air >= 6) breakLine(p, w, cur.pos, end, air >= 9 ? 2 : 1);
         }
         PacketByteBuf buf = pk(8);
-        buf.writeBoolean(strong);
+        buf.writeFloat(size);
         buf.writeInt(points.size());
         points.forEach(v -> write(buf, v));
         send(w, p.getPos(), buf, 128);
         p.swingHand(Hand.MAIN_HAND, true);
+        pose(p, 1, 6); // recoil, then the client plays the chambering of the next round
         sound(p, SoundEvents.ENTITY_FIREWORK_ROCKET_BLAST, 1.6f);
+        sound(p, SoundEvents.ENTITY_GENERIC_EXPLODE, 1.8f);
+    }
+
+    /** The strong bullet breaks blocks along its path. */
+    private static void breakLine(ServerPlayerEntity p, ServerWorld w, Vec3d from, Vec3d to, int radius) {
+        Vec3d dir = to.subtract(from);
+        double length = dir.length();
+        if (length < 0.1) return;
+        dir = dir.multiply(1 / length);
+        int removed = 0;
+        for (double d = 0; d <= length && removed < 90; d += 0.6) {
+            BlockPos c = new BlockPos(from.add(dir.multiply(d)));
+            for (int x = -radius + 1; x < radius; x++) {
+                for (int y = -radius + 1; y < radius; y++) {
+                    for (int z = -radius + 1; z < radius; z++) if (erase(p, w, c.add(x, y, z))) removed++;
+                }
+            }
+        }
+    }
+
+    private static void pose(ServerPlayerEntity p, int type, int dur) {
+        PacketByteBuf buf = pk(10);
+        buf.writeInt(p.getId());
+        buf.writeInt(type);
+        buf.writeInt(dur);
+        send((ServerWorld) p.world, p.getPos(), buf, 96);
     }
 
     // ---------------------------------------------------------------- helpers
